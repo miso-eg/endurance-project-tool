@@ -84,13 +84,13 @@ function refreshSharedControls(changed){
  if(changed.some(key=>key==='rescueImage'||key==='obstacleImage'))loadGiftImages();
 }
 window.addEventListener('storage',event=>{
- if(event.key!==SHARED_KEY)return;
+ if(event.key!==SHARED_KEY||window.enduranceSharing?.active)return;
  try{const incoming={...sharedBaseline,...readShared()},changed=SHARED_FIELDS.filter(key=>state[key]!==incoming[key]);Object.assign(state,incoming);sharedBaseline=sharedValues(state);refreshSharedControls(changed);update();renderRegions();}catch{}
 });
 if(IS_MBTI||IS_DAY)state.layout='map';
 const countOf=name=>state.counts[name]||0;
 let selected=new Set(PREFECTURES.filter(name=>countOf(name)>=state.target));
-function changeCount(name,value){if(!validCount(value))return;state.counts[name]=Number(value);update();renderRegions();}
+function changeCount(name,value,delta=null){if(!validCount(value))return;if(window.enduranceSharing?.active){window.enduranceSharing.changeCount(name,Number(value),delta);return;}state.counts[name]=Number(value);update();renderRegions();}
 for(const id of ['theme','size','layout','transparent','successAction','failureAction']){
  const el=$(id);if(el.type==='checkbox')el.checked=state[id];else el.value=state[id];
  el.addEventListener('input',()=>{state[id]=el.type==='checkbox'?el.checked:el.value;update();});
@@ -160,21 +160,22 @@ function renderRegions(){
    const card=document.createElement('div');card.className='pref counter-card'+(selected.has(name)?' achieved':'');
    const label=document.createElement('strong');label.textContent=(selected.has(name)?'✓ ':'')+name;
    const row=document.createElement('div');row.className='counter-controls';
-   const minus=document.createElement('button');minus.textContent='−';minus.setAttribute('aria-label',name+'を1人減らす');minus.disabled=countOf(name)===0;minus.addEventListener('click',()=>changeCount(name,countOf(name)-1));
+   const minus=document.createElement('button');minus.textContent='−';minus.setAttribute('aria-label',name+'を1人減らす');minus.disabled=countOf(name)===0;minus.addEventListener('click',()=>changeCount(name,countOf(name)-1,-1));
    const input=document.createElement('input');input.type='number';input.min='0';input.max='99999';input.step='1';input.value=countOf(name);input.setAttribute('aria-label',name+'の人数');
    input.addEventListener('change',()=>{if(input.value.trim()===''||!validCount(input.value)){input.value=countOf(name);return;}changeCount(name,input.value);});
-   const plus=document.createElement('button');plus.textContent='＋';plus.setAttribute('aria-label',name+'を1人増やす');plus.disabled=countOf(name)>=99999;plus.addEventListener('click',()=>changeCount(name,countOf(name)+1));
+   const plus=document.createElement('button');plus.textContent='＋';plus.setAttribute('aria-label',name+'を1人増やす');plus.disabled=countOf(name)>=99999;plus.addEventListener('click',()=>changeCount(name,countOf(name)+1,1));
    row.append(minus,input,plus);const progress=document.createElement('span');progress.className='counter-progress';progress.textContent=`${countOf(name)} / ${state.target} 人`;
    card.append(label,row,progress);grid.append(card);
   }
   section.append(grid);$('regions').append(section);
  }
  $('no-results').hidden=matches>0;
+ document.dispatchEvent(new Event('endurance-refresh'));
 }
 $('search').addEventListener('input',renderRegions);
-$('all').addEventListener('click',()=>{for(const name of PREFECTURES)state.counts[name]=Math.max(countOf(name),state.target);update();renderRegions();});
-$('clear').addEventListener('click',()=>{if(!window.confirm(`達成状況をリセットしますか？\n${TOTAL}${ITEM_LABEL}すべての人数が0になります。\nカウント条件や画像などの設定は保持されます。`))return;state.counts={};update();renderRegions();$('status').textContent='達成状況をリセットしました。';});
-function update(){state.version=3;let sharedChanged=[];try{sharedChanged=saveShared();if(sharedChanged.length)refreshSharedControls(sharedChanged);localStorage.setItem(STORAGE_KEY,JSON.stringify(state));}catch{$('status').textContent='ブラウザーの保存領域を利用できません。画像の保存はできます。';}selected=new Set(PREFECTURES.filter(name=>countOf(name)>=state.target));if(sharedChanged.length)renderRegions();$('selected-count').textContent=`${selected.size} / ${TOTAL}`;draw();}
+$('all').addEventListener('click',()=>{if(window.enduranceSharing?.active)return;for(const name of PREFECTURES)state.counts[name]=Math.max(countOf(name),state.target);update();renderRegions();});
+$('clear').addEventListener('click',()=>{if(window.enduranceSharing?.active)return;if(!window.confirm(`達成状況をリセットしますか？\n${TOTAL}${ITEM_LABEL}すべての人数が0になります。\nカウント条件や画像などの設定は保持されます。`))return;state.counts={};update();renderRegions();$('status').textContent='達成状況をリセットしました。';});
+function update(){state.version=3;let sharedChanged=[];try{if(!window.enduranceSharing?.active){sharedChanged=saveShared();if(sharedChanged.length)refreshSharedControls(sharedChanged);localStorage.setItem(STORAGE_KEY,JSON.stringify(state));}}catch{$('status').textContent='ブラウザーの保存領域を利用できません。画像の保存はできます。';}selected=new Set(PREFECTURES.filter(name=>countOf(name)>=state.target));if(sharedChanged.length)renderRegions();$('selected-count').textContent=`${selected.size} / ${TOTAL}`;draw();}
 const canvas=$('board');const ctx=canvas.getContext('2d');
 let cropSession=null;
 function clampCrop(session){const factor=session.base*session.zoom;const limitX=Math.max(0,(session.image.naturalWidth*factor-360)/2),limitY=Math.max(0,(session.image.naturalHeight*factor-360)/2);session.x=Math.max(-limitX,Math.min(limitX,session.x));session.y=Math.max(-limitY,Math.min(limitY,session.y));}
@@ -280,6 +281,7 @@ let outputFile=null;
 $('download').addEventListener('click',async()=>{
  const button=$('download');button.disabled=true;
  try{
+  if(window.enduranceSharing?.beforeExport)await window.enduranceSharing.beforeExport();
   draw();const blob=await new Promise(resolve=>canvas.toBlob(resolve,'image/png'));
   if(!blob)throw new Error('画像の生成に失敗しました。もう一度お試しください。');
   if(outputUrl)URL.revokeObjectURL(outputUrl);
@@ -402,7 +404,22 @@ function drawMap(box,accent,pale){
  const lx=box.x+10,ly=box.y+24;rounded(lx,ly-8,17,17,4,accent);text('達成',lx+27,ly+1,20,'#263747');rounded(lx,ly+27,17,17,4,'#acb9c7');text('未達成',lx+27,ly+36,20,'#334155');
 }
 function hitAt(event){const rect=canvas.getBoundingClientRect();const x=(event.clientX-rect.left)*canvas.width/rect.width,y=(event.clientY-rect.top)*canvas.height/rect.height;return [...mapHits].reverse().find(hit=>hit.rect?x>=hit.rect.x&&x<=hit.rect.x+hit.rect.w&&y>=hit.rect.y&&y<=hit.rect.y+hit.rect.h:ctx.isPointInPath(hit.path,x,y));}
-canvas.addEventListener('click',event=>{const hit=hitAt(event);if(!hit)return;changeCount(hit.name,Math.min(99999,countOf(hit.name)+1));$('status').textContent=`${hit.name}：${countOf(hit.name)} / ${state.target} 人${selected.has(hit.name)?'（達成）':''}`;});
+canvas.addEventListener('click',event=>{const hit=hitAt(event);if(!hit)return;changeCount(hit.name,Math.min(99999,countOf(hit.name)+1),1);$('status').textContent=`${hit.name}：${countOf(hit.name)} / ${state.target} 人${selected.has(hit.name)?'（達成）':''}`;});
 canvas.addEventListener('mousemove',event=>{const hit=hitAt(event);canvas.style.cursor=hit?'pointer':'default';canvas.title=hit?`${hit.name}：${countOf(hit.name)} / ${state.target} 人（クリックで＋1人）`:IS_CYCLE?`${ITEM_LABEL}カードをタップして＋1人`:'地図または県名をタップして＋1人';});
 renderRegions();update();loadSavedConditionImage();loadGiftImages();loadMbtiArt();
 if(document.fonts)document.fonts.ready.then(draw);
+
+window.endurance={
+ project:document.body?.dataset?.project||'prefecture',title:PROJECT_TITLE,names:[...PREFECTURES],total:TOTAL,
+ getState:()=>structuredClone(state),
+ applyShared(value){
+  const incoming=sharedValues(value);const changed=SHARED_FIELDS.filter(key=>key in incoming&&state[key]!==incoming[key]);Object.assign(state,incoming);
+  state.layout=IS_MBTI||IS_DAY?'map':['map','list'].includes(value.layout)?value.layout:state.layout;
+  state.counts=Object.fromEntries(PREFECTURES.map(name=>[name,validCount(value.counts?.[name])?Number(value.counts[name]):0]));
+  if(changed.length)refreshSharedControls(changed);$('layout').value=state.layout;update();renderRegions();
+ },
+ persistProgress(){localStorage.setItem(STORAGE_KEY,JSON.stringify({...state,version:3}));},
+ redraw(){draw();renderRegions();},
+ status(message){$('status').textContent=message;}
+};
+document.dispatchEvent(new Event('endurance-ready'));
