@@ -3,7 +3,7 @@
 const API='https://mission-panel-progress.miso-eg.workers.dev';
 const $=id=>document.getElementById(id);
 let app,room=null,token='',busy=false,connected=false,ended=false,poll=null,syncing=null,original=null;
-let imageCache=null;
+let imageCache=null,prepared=null,mode='settings';
 const share=window.enduranceSharing={active:false};
 const prefix='endurance-room-';
 const status=message=>{$('sharing-status').textContent=message;};
@@ -15,18 +15,24 @@ async function request(path,options={}){
  const controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),15000);
  try{const response=await fetch(API+path,{...options,signal:controller.signal,cache:'no-store',headers:{...(options.body?{'Content-Type':'application/json'}:{}),...(token?{Authorization:'Bearer '+token}:{})}});const data=await response.json();if(!response.ok)throw Object.assign(Error(data.error||'共有サーバーに接続できません'),{status:response.status});return data;}finally{clearTimeout(timeout);}
 }
-function report(error){connected=false;status(error.name==='AbortError'?'通信がタイムアウトしました。状態を再確認してください。':error.message||'通信できません');if(error.status===410||error.status===403){ended=true;clearInterval(poll);poll=null;$('sharing-banner').hidden=false;$('sharing-banner').textContent=error.status===410?'共有は終了したか期限切れです。共有画面を閉じてください。':'招待が解除されたか、リンクが無効です。共有画面を閉じてください。';}controls();}
+function showEnded(){ended=true;connected=false;clearInterval(poll);poll=null;document.querySelectorAll('dialog[open]').forEach(dialog=>dialog.close());let message=$('sharing-ended-message');if(!message){message=document.createElement('p');message.id='sharing-ended-message';message.setAttribute('role','status');document.body.append(message);}message.textContent='共有は終了しました';document.body.classList.add('sharing-ended');}
+function report(error){connected=false;if(error.status===410){showEnded();return;}status(error.name==='AbortError'?'通信できません。更新を停止しています。':error.message||'共有通信に失敗しました');if(error.status===403){ended=true;clearInterval(poll);poll=null;}controls();}
 function controls(){
  if(!app)return;const active=share.active,supporter=room?.role==='supporter';
- document.body.classList.toggle('supporter-view',supporter);$('sharing-banner').hidden=!active;
- if(active&&!ended)$('sharing-banner').textContent=supporter?'サポーター用画面：人数を更新できます。設定は管理者が共有を終了してから変更します。':'サポーターと共有中：人数は自動で共有されます。設定変更は共有終了後に行ってください。';
- const settings=document.querySelector('.editor > .panel');settings.querySelectorAll('input,select,button').forEach(el=>el.disabled=active);settings.hidden=supporter;
+ document.body.classList.toggle('supporter-view',supporter);$('supporter-banner').hidden=!supporter;$('sharing-banner').hidden=!active||supporter;
+ if(active&&!ended)$('sharing-banner').innerHTML='<strong><span aria-hidden="true">●</span> サポーターと共有中</strong><span>人数・達成状態は自動で共有されます。設定変更は共有終了後に行えます。</span>';
+ if(active)mode='progress';
+ document.querySelector('.operation-tabs').hidden=supporter;
+ $('settings-mode').classList.toggle('active',mode==='settings');$('settings-mode').classList.toggle('settings-locked',active&&!supporter);$('settings-mode').disabled=supporter;
+ $('progress-mode').classList.toggle('active',mode==='progress');
+ $('sharing-panel').querySelector('h2').textContent=supporter?'共有状況':'サポーターと共有';
+ const settings=document.querySelector('.editor > .panel');settings.querySelectorAll('input,select,button').forEach(el=>el.disabled=active);settings.hidden=supporter||mode==='progress';
  document.querySelectorAll('.projects a').forEach(el=>{el.setAttribute('aria-disabled',String(active));el.tabIndex=active?-1:0;});
  $('all').disabled=active;$('clear').disabled=active;
  $('regions').querySelectorAll('button,input').forEach(el=>el.disabled=active&&(busy||!connected||ended));
  $('download').hidden=supporter;$('download').disabled=active&&(busy||!connected||ended);
  $('sharing-create').hidden=active;$('sharing-create').disabled=busy;
- $('sharing-active').hidden=!active;$('sharing-admin').hidden=!room||supporter||ended;
+ $('sharing-active').hidden=!active;$('sharing-admin').hidden=!room||supporter||ended;$('sharing-end').hidden=!room||supporter||ended;
  $('sharing-resume').hidden=active||!safeRead(storageKey());
  for(const id of ['sharing-invite','sharing-recovery','sharing-end'])$(id).disabled=busy||!connected||ended;
  if(room)$('sharing-room').textContent=(supporter?'サポーター：'+room.name:'管理者')+' ／ 期限 '+new Date(room.expires).toLocaleString('ja-JP');
@@ -51,14 +57,16 @@ function decode(meta){
  return{...first.settings,counts:Object.fromEntries(panels.map((p,i)=>[app.names[i],p.used]))};
 }
 async function sharedImages(meta){
+ const localImages=safeRead(prefix+'images-'+meta.id);$('sharing-images-notice').hidden=meta.role!=='admin'||!!localImages||!!imageCache;
+ $('sharing-images-notice').textContent='この端末には管理者の元画像がありません。元の端末で画像を保存してください。別の画像を使う場合は共有を終了してから設定してください。';
  if(imageCache?.id===meta.id)return imageCache.images;
  let images={};try{images=JSON.parse(safeRead(prefix+'images-'+meta.id)||'{}');}catch{}
  if(meta.hasGiftImages&&IMAGE_FIELDS.some(key=>!images[key])){const data=await request('/api/rooms/'+meta.id+'/gift-images');for(let i=0;i<IMAGE_FIELDS.length;i++){const key=IMAGE_FIELDS[i],src=data.giftImages[meta.board.panels[i].sharedId];if(src&&!images[key]){const image=await loadImage(src),c=document.createElement('canvas');c.width=c.height=128;c.getContext('2d').drawImage(image,0,0,128,128);images[key]=c.toDataURL('image/png');}}}
  imageCache={id:meta.id,images};return images;
 }
 function historyList(){
- $('sharing-people').replaceChildren();for(const person of room.supporters||[]){const row=document.createElement('div'),name=document.createElement('span'),button=document.createElement('button');name.textContent=person.name;button.textContent='招待を解除';button.className='text-button';button.disabled=busy;button.onclick=()=>{if(confirm(person.name+'さんの招待リンクを無効にしますか？'))mutate({action:'revoke',supporterId:person.id});};row.append(name,button);$('sharing-people').append(row);}
- $('sharing-history').replaceChildren();for(const item of room.history||[]){const row=document.createElement('li'),label=document.createElement('span');const kinds={invite:'サポーター招待',revoke:'招待解除',undo:'操作を取り消し'};label.textContent=new Date(item.at).toLocaleTimeString('ja-JP')+' '+item.actor+'：'+(item.kind==='progress'?(app.names[item.panel]||'項目')+' '+item.before+' → '+item.after:(kinds[item.kind]||item.kind))+(item.undone?'（取消済み）':'');row.append(label);if(item.kind==='progress'&&!item.undone&&!item.obsolete&&(room.role==='admin'||item.actorId===room.actorId)){const button=document.createElement('button');button.textContent='取り消す';button.className='text-button';button.disabled=busy||!connected;button.onclick=()=>mutate({action:'undo',entryId:item.id});row.append(button);}$('sharing-history').append(row);}
+ $('sharing-people').replaceChildren();for(const person of room.supporters||[]){const row=document.createElement('div'),name=document.createElement('span'),button=document.createElement('button');name.textContent=person.name;button.textContent='招待を解除';button.className='';button.disabled=busy;button.onclick=()=>{if(confirm(person.name+'さんの招待リンクを無効にしますか？'))mutate({action:'revoke',supporterId:person.id});};row.append(name,button);$('sharing-people').append(row);}
+ $('sharing-history').replaceChildren();for(const item of room.history||[]){const row=document.createElement('li'),label=document.createElement('span');const kinds={invite:'サポーター招待',revoke:'招待解除',undo:'操作を取り消し'};label.textContent=new Date(item.at).toLocaleTimeString('ja-JP')+' '+item.actor+'：'+(item.kind==='progress'?(app.names[item.panel]||'項目')+' '+item.before+' → '+item.after:(kinds[item.kind]||item.kind))+(item.undone?'（取消済み）':'');row.append(label);if(item.kind==='progress'&&!item.undone&&!item.obsolete&&(room.role==='admin'||item.actorId===room.actorId)){const button=document.createElement('button');button.textContent='取り消す';button.className='';button.disabled=busy||!connected;button.onclick=()=>mutate({action:'undo',entryId:item.id});row.append(button);}$('sharing-history').append(row);}
 }
 async function accept(meta){
  const incoming=decode(meta);if(room?.id===meta.id&&meta.revision<room.revision)return;
@@ -89,24 +97,28 @@ share.beforeExport=async()=>{if(!share.active)return;if(room?.role==='supporter'
 async function join(id,key){if(!uuid(id))throw Error('共有リンクが不正です');token=key||sessionStorage.getItem(prefix+id)||safeRead(prefix+id)||'';if(!token)throw Error('共有リンクから開いてください');busy=true;controls();try{const result=await request('/api/rooms/'+id);await accept(result.room);}finally{busy=false;controls();}}
 async function endSharing(){
  if(!room||room.role!=='admin'||busy)return;
- if(!confirm('共有を終了しますか？サポーターの招待リンクは無効になり、最新の人数はこの端末に保存されます。'))return;
  await sync();if(!connected||ended)return;
  try{app.persistProgress();}catch{status('人数を端末に保存できないため、共有を終了していません。');return;}
  const result=await mutate({action:'end',revision:room.revision});if(!result?.ended)return;
  const id=room.id;share.active=false;room=null;ended=false;token='';connected=false;try{localStorage.removeItem(storageKey());localStorage.removeItem(prefix+id);sessionStorage.removeItem(prefix+id);sessionStorage.removeItem(prefix+'active-'+app.project);}catch{}
- if(original){const latest=app.getState();app.applyShared({...original,counts:latest.counts});app.persistProgress();}original=null;status('共有を終了しました。最新の人数はこの端末に保存されています。');controls();
+ if(original){const latest=app.getState();app.applyShared({...original,counts:latest.counts});app.persistProgress();}original=null;mode='settings';status('共有を終了しました。最新の盤面はこの端末に保存されています');controls();
 }
 async function start(){
  app=window.endurance;
  document.addEventListener('endurance-refresh',controls);
  document.querySelectorAll('.projects a').forEach(link=>link.addEventListener('click',event=>{if(share.active){event.preventDefault();status('別の企画へ移る前に、共有を終了するか共有画面を閉じてください。');}}));
- $('sharing-create').onclick=()=>$('sharing-confirm').showModal();$('sharing-cancel').onclick=()=>$('sharing-confirm').close();
- $('sharing-start').onclick=async()=>{if(busy)return;busy=true;$('sharing-confirm').close();controls();status('共有を準備中…');try{const packet=await makePacket();const result=await request('/api/rooms',{method:'POST',body:JSON.stringify(packet.payload)});token=result.token;try{localStorage.setItem(prefix+'images-'+result.room.id,JSON.stringify(packet.images));}catch{}imageCache={id:result.room.id,images:packet.images};await accept(result.room);}catch(error){report(error);}finally{busy=false;controls();}};
+ $('settings-mode').onclick=()=>{if(share.active){$('sharing-settings-dialog').showModal();return;}mode='settings';controls();};
+ $('progress-mode').onclick=()=>{mode='progress';controls();};
+ $('sharing-settings-close').onclick=()=>$('sharing-settings-dialog').close();
+ $('sharing-create').onclick=async()=>{if(busy||room)return;busy=true;controls();try{prepared=await makePacket();$('sharing-confirm').showModal();}catch(error){report(error);}finally{busy=false;controls();}};
+ $('sharing-cancel').onclick=()=>{prepared=null;$('sharing-confirm').close();};$('sharing-confirm').oncancel=()=>{prepared=null;};
+ $('sharing-start').onclick=async()=>{if(busy||!prepared)return;const packet=prepared;prepared=null;busy=true;$('sharing-confirm').close();controls();status('共有に送信中…');try{const result=await request('/api/rooms',{method:'POST',body:JSON.stringify(packet.payload)});token=result.token;try{localStorage.setItem(prefix+'images-'+result.room.id,JSON.stringify(packet.images));}catch{}imageCache={id:result.room.id,images:packet.images};await accept(result.room);}catch(error){report(error);}finally{busy=false;controls();}};
  $('sharing-invite').onclick=async()=>{const name=$('sharing-name').value.trim();if(!name){status('サポーターの表示名を入力してください。');return;}const result=await mutate({action:'invite',name});if(result?.token)showLink(name+'さんのサポーター用リンク',roomLink(room.id,result.token));};
  $('sharing-recovery').onclick=()=>{if(room?.role==='admin')showLink('管理用リンク（本人だけで保管）',roomLink(room.id,token));};
- $('sharing-end').onclick=endSharing;
- $('sharing-leave').onclick=()=>{if(room?.role==='admin'&&!ended&&!confirm('共有は継続したまま、この画面を閉じます。よろしいですか？'))return;try{sessionStorage.removeItem(prefix+'active-'+app.project);}catch{}location.hash='';location.reload();};
- $('sharing-copy').onclick=async()=>{try{await navigator.clipboard.writeText($('sharing-link').value);status('リンクをコピーしました。');}catch{$('sharing-link').select();status('リンクを選択してコピーしてください。');}};
+ $('sharing-end').onclick=()=>$('sharing-end-dialog').showModal();
+ $('sharing-end-cancel').onclick=()=>$('sharing-end-dialog').close();
+ $('sharing-end-confirm').onclick=()=>{$('sharing-end-dialog').close();endSharing();};
+ $('sharing-copy').onclick=async()=>{try{await navigator.clipboard.writeText($('sharing-link').value);status('リンクをコピーしました');}catch{$('sharing-link').select();status('リンクを選択してコピーしてください。');}};
  $('sharing-link-close').onclick=()=>$('sharing-link-dialog').close();
  $('sharing-resume').onclick=()=>{const id=safeRead(storageKey());if(id)join(id).catch(report);};
  const params=new URLSearchParams(location.hash.slice(1)),id=params.get('room')||sessionStorage.getItem(prefix+'active-'+app.project),key=params.get('key');
