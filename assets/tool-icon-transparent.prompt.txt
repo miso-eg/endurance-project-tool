@@ -1,0 +1,2 @@
+Built-in image_gen edit of tool-icon-original.png with transparent_background=true.
+Prompt: Remove only the off-white outer background and outside drop shadow around the coral rounded-square tile, replacing them with true transparent alpha. Preserve the entire coral tile and mascot, clipboard, headband, colors and interior details. Do not remove the cream parts of the character or clipboard. Keep square canvas and smooth edges; no white matte or baked checkerboard.
